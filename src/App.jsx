@@ -1,5 +1,6 @@
 
 import { useEffect, useState } from 'react'
+
 import {
   PieChart,
   Pie,
@@ -41,6 +42,17 @@ const COLORS = [
 ]
 
 function App() {
+  const [user, setUser] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+
+  const [authMode, setAuthMode] = useState('login')
+  const [fullName, setFullName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authMessage, setAuthMessage] = useState('')
+  const [loginLoading, setLoginLoading] = useState(false)
+
   const [transactions, setTransactions] = useState([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -56,13 +68,122 @@ function App() {
     date: new Date().toISOString().slice(0, 10)
   })
 
-  // Load transactions from Supabase
+  // Check existing session
   useEffect(() => {
+    let mounted = true
+
+    async function getInitialSession() {
+      const { data, error } = await supabase.auth.getSession()
+
+      if (!mounted) return
+
+      if (error) {
+        setAuthError(error.message)
+      }
+
+      setUser(data?.session?.user || null)
+      setAuthLoading(false)
+    }
+
+    getInitialSession()
+
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user || null)
+      setAuthError('')
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  // Login
+  async function handleLogin(e) {
+    e.preventDefault()
+
+    setLoginLoading(true)
+    setAuthError('')
+    setAuthMessage('')
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password
+    })
+
+    if (error) {
+      setAuthError(error.message)
+    }
+
+    setLoginLoading(false)
+  }
+
+  // Signup
+  async function handleSignup(e) {
+    e.preventDefault()
+
+    setLoginLoading(true)
+    setAuthError('')
+    setAuthMessage('')
+
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: {
+          full_name: fullName.trim()
+        }
+      }
+    })
+
+    if (error) {
+      setAuthError(error.message)
+    } else if (data.session) {
+      setAuthMessage('Account created successfully! Welcome to SpendWise.')
+    } else {
+      setAuthMessage(
+        'Account created! Please check your email and confirm your account before logging in.'
+      )
+      setAuthMode('login')
+    }
+
+    setLoginLoading(false)
+  }
+
+  // Logout
+  async function handleLogout() {
+    const { error } = await supabase.auth.signOut()
+
+    if (error) {
+      setError(error.message)
+    }
+
+    setTransactions([])
+  }
+
+  // Fetch user's transactions
+  useEffect(() => {
+    let active = true
+
     async function fetchTransactions() {
+      if (!user) {
+        setTransactions([])
+        setLoading(false)
+        return
+      }
+
+      setLoading(true)
+      setError('')
+
       const { data, error } = await supabase
         .from('transactions')
         .select('*')
+        .eq('user_id', user.id)
         .order('date', { ascending: false })
+
+      if (!active) return
 
       if (error) {
         setError(error.message)
@@ -74,8 +195,13 @@ function App() {
     }
 
     fetchTransactions()
-  }, [])
 
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  // Financial calculations
   const income = transactions
     .filter(item => item.type === 'Income')
     .reduce((sum, item) => sum + Number(item.amount), 0)
@@ -90,6 +216,7 @@ function App() {
     filter === 'All' || item.type === filter
   )
 
+  // Pie chart data
   const expenseData = categories
     .filter(category => category !== 'Salary')
     .map(category => ({
@@ -102,6 +229,7 @@ function App() {
     }))
     .filter(item => item.value > 0)
 
+  // Monthly chart data
   const monthlyData = Array.from({ length: 12 }, (_, index) => {
     const monthExpenses = transactions
       .filter(item => {
@@ -125,9 +253,11 @@ function App() {
     }
   })
 
-  // Add transaction to Supabase
+  // Add transaction
   async function handleSubmit(e) {
     e.preventDefault()
+
+    if (!user) return
 
     if (!form.title.trim() || Number(form.amount) <= 0) {
       alert('Please enter valid transaction details.')
@@ -142,7 +272,8 @@ function App() {
       amount: Number(form.amount),
       type: form.type,
       category: form.category,
-      date: form.date
+      date: form.date,
+      user_id: user.id
     }
 
     const { data, error } = await supabase
@@ -171,7 +302,7 @@ function App() {
     setSaving(false)
   }
 
-  // Delete transaction from Supabase
+  // Delete transaction
   async function deleteTransaction(id) {
     if (!window.confirm('Delete this transaction?')) return
 
@@ -181,6 +312,7 @@ function App() {
       .from('transactions')
       .delete()
       .eq('id', id)
+      .eq('user_id', user.id)
 
     if (error) {
       setError(error.message)
@@ -190,6 +322,7 @@ function App() {
     setTransactions(prev => prev.filter(item => item.id !== id))
   }
 
+  // Currency format
   function formatMoney(amount) {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -198,8 +331,141 @@ function App() {
     }).format(amount)
   }
 
+  // Authentication loading
+  if (authLoading) {
+    return (
+      <div className="auth-container">
+        <div className="auth-card">
+          <div className="auth-logo">₹</div>
+          <h1>SpendWise</h1>
+          <p className="auth-subtitle">Checking your account...</p>
+        </div>
+      </div>
+    )
+  }
+
+  // Login and Signup
+  if (!user) {
+    return (
+      <div className="auth-container">
+        <div className="auth-card">
+
+          <div className="auth-logo">₹</div>
+
+          <h1>SpendWise</h1>
+          <p className="auth-subtitle">Smart Expense Tracker</p>
+
+          <div className="auth-heading">
+            <h2>
+              {authMode === 'login'
+                ? 'Welcome Back!'
+                : 'Create Account'}
+            </h2>
+
+            <p>
+              {authMode === 'login'
+                ? 'Login to manage your money.'
+                : 'Create your account and start tracking.'}
+            </p>
+          </div>
+
+          {authError && (
+            <div className="auth-error">
+              {authError}
+            </div>
+          )}
+
+          {authMessage && (
+            <div className="auth-message">
+              {authMessage}
+            </div>
+          )}
+
+          <form
+            onSubmit={authMode === 'login' ? handleLogin : handleSignup}
+          >
+            {authMode === 'signup' && (
+              <div className="auth-field">
+                <label>Full Name</label>
+
+                <input
+                  type="text"
+                  placeholder="Enter your full name"
+                  value={fullName}
+                  onChange={e => setFullName(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+
+            <div className="auth-field">
+              <label>Email Address</label>
+
+              <input
+                type="email"
+                placeholder="Enter your email"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="auth-field">
+              <label>Password</label>
+
+              <input
+                type="password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                minLength={6}
+                required
+              />
+            </div>
+
+            <button
+              className="auth-submit"
+              type="submit"
+              disabled={loginLoading}
+            >
+              {loginLoading
+                ? 'Please wait...'
+                : authMode === 'login'
+                  ? 'Login to Dashboard →'
+                  : 'Create Account →'}
+            </button>
+          </form>
+
+          <div className="auth-toggle">
+            {authMode === 'login'
+              ? "Don't have an account?"
+              : 'Already have an account?'}
+
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'login' ? 'signup' : 'login')
+                setAuthError('')
+                setAuthMessage('')
+              }}
+            >
+              {authMode === 'login' ? 'Create Account' : 'Login'}
+            </button>
+          </div>
+
+          <div className="auth-footer">
+            Secure Account · SpendWise
+          </div>
+
+        </div>
+      </div>
+    )
+  }
+
+  // Main Dashboard
   return (
     <div className="app">
+
       <aside className="sidebar">
         <h2>₹ SpendWise</h2>
 
@@ -216,18 +482,33 @@ function App() {
       </aside>
 
       <main className="main-content" id="dashboard">
+
         <header className="topbar">
           <div>
             <h1>Dashboard</h1>
             <p>Welcome back! Here's your financial overview.</p>
+            <small>{user.email}</small>
           </div>
 
-          <button
-            className="add-btn"
-            onClick={() => setShowForm(true)}
-          >
-            + Add Transaction
-          </button>
+          <div style={{
+            display: 'flex',
+            gap: '10px',
+            flexWrap: 'wrap'
+          }}>
+            <button
+              className="add-btn"
+              onClick={() => setShowForm(true)}
+            >
+              + Add Transaction
+            </button>
+
+            <button
+              className="delete-btn"
+              onClick={handleLogout}
+            >
+              Logout
+            </button>
+          </div>
         </header>
 
         {error && (
@@ -239,6 +520,7 @@ function App() {
         )}
 
         <section className="summary-grid">
+
           <div className="summary-card">
             <p>Total Balance</p>
             <h2>{formatMoney(balance)}</h2>
@@ -256,12 +538,15 @@ function App() {
             <h2>{formatMoney(expenses)}</h2>
             <span>All recorded expenses</span>
           </div>
+
         </section>
 
         {showForm && (
           <section className="panel form-panel">
+
             <div className="form-heading">
               <h3>Add New Transaction</h3>
+
               <button
                 className="close-btn"
                 type="button"
@@ -272,13 +557,17 @@ function App() {
             </div>
 
             <form onSubmit={handleSubmit}>
+
               <label>Transaction Name</label>
               <input
                 type="text"
                 placeholder="e.g. Grocery Shopping"
                 value={form.title}
                 onChange={e =>
-                  setForm(prev => ({ ...prev, title: e.target.value }))
+                  setForm(prev => ({
+                    ...prev,
+                    title: e.target.value
+                  }))
                 }
                 required
               />
@@ -291,7 +580,10 @@ function App() {
                 placeholder="Enter amount"
                 value={form.amount}
                 onChange={e =>
-                  setForm(prev => ({ ...prev, amount: e.target.value }))
+                  setForm(prev => ({
+                    ...prev,
+                    amount: e.target.value
+                  }))
                 }
                 required
               />
@@ -303,7 +595,9 @@ function App() {
                   setForm(prev => ({
                     ...prev,
                     type: e.target.value,
-                    category: e.target.value === 'Income' ? 'Salary' : 'Food'
+                    category: e.target.value === 'Income'
+                      ? 'Salary'
+                      : 'Food'
                   }))
                 }
               >
@@ -315,7 +609,10 @@ function App() {
               <select
                 value={form.category}
                 onChange={e =>
-                  setForm(prev => ({ ...prev, category: e.target.value }))
+                  setForm(prev => ({
+                    ...prev,
+                    category: e.target.value
+                  }))
                 }
               >
                 {categories
@@ -323,6 +620,7 @@ function App() {
                     if (form.type === 'Income') {
                       return ['Salary', 'Other'].includes(category)
                     }
+
                     return category !== 'Salary'
                   })
                   .map(category => (
@@ -337,7 +635,10 @@ function App() {
                 type="date"
                 value={form.date}
                 onChange={e =>
-                  setForm(prev => ({ ...prev, date: e.target.value }))
+                  setForm(prev => ({
+                    ...prev,
+                    date: e.target.value
+                  }))
                 }
                 required
               />
@@ -349,12 +650,15 @@ function App() {
               >
                 {saving ? 'Saving...' : 'Save Transaction'}
               </button>
+
             </form>
           </section>
         )}
 
         <section className="content-grid">
+
           <div className="panel" id="transactions">
+
             <div className="transaction-heading">
               <h3>Recent Transactions</h3>
 
@@ -380,13 +684,16 @@ function App() {
             ) : (
               filteredTransactions.map(item => (
                 <div className="transaction" key={item.id}>
+
                   <div>
                     <strong>{item.title}</strong>
                     <p>{item.category} • {item.date}</p>
                   </div>
 
                   <div className="transaction-actions">
-                    <b className={item.type === 'Income' ? 'income' : 'expense'}>
+                    <b className={
+                      item.type === 'Income' ? 'income' : 'expense'
+                    }>
                       {item.type === 'Income' ? '+' : '-'}
                       {formatMoney(item.amount)}
                     </b>
@@ -399,9 +706,11 @@ function App() {
                       Delete
                     </button>
                   </div>
+
                 </div>
               ))
             )}
+
           </div>
 
           <div className="panel" id="analytics">
@@ -435,7 +744,10 @@ function App() {
                         ))}
                       </Pie>
 
-                      <Tooltip formatter={value => formatMoney(value)} />
+                      <Tooltip
+                        formatter={value => formatMoney(value)}
+                      />
+
                       <Legend />
                     </PieChart>
                   </ResponsiveContainer>
@@ -457,7 +769,11 @@ function App() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="month" />
                   <YAxis />
-                  <Tooltip formatter={value => formatMoney(value)} />
+
+                  <Tooltip
+                    formatter={value => formatMoney(value)}
+                  />
+
                   <Bar
                     dataKey="expense"
                     fill="#6366f1"
@@ -472,6 +788,7 @@ function App() {
               Monthly comparison of your expenses for {new Date().getFullYear()}
             </p>
           </div>
+
         </section>
       </main>
     </div>
